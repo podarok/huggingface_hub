@@ -81,8 +81,10 @@ Group-based control:
 """
 
 import io
+import json
 import logging
 import os
+import sys
 import warnings
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -103,6 +105,46 @@ from ..constants import HF_HUB_DISABLE_PROGRESS_BARS
 
 
 progress_bar_states: dict[str, bool] = {}
+
+# Global progress format: "tqdm" (default), "json", or "silent"
+_hf_hub_progress_format: str = "tqdm"
+
+
+def set_progress_format(format: str) -> None:
+    """
+    Set the global progress reporting format for HuggingFace Hub.
+
+    Args:
+        format (`str`):
+            Progress format to use. Must be one of:
+            - "tqdm": Standard tqdm progress bars (default)
+            - "json": Machine-readable JSON progress updates
+            - "silent": No progress output
+
+    Raises:
+        ValueError: If format is not one of the allowed values.
+
+    Example:
+        ```py
+        >>> from huggingface_hub.utils import set_progress_format
+        >>> set_progress_format("json")
+        # All subsequent downloads will output JSON progress
+        ```
+    """
+    if format not in ("tqdm", "json", "silent"):
+        raise ValueError(f"Invalid progress format: {format}. Must be 'tqdm', 'json', or 'silent'.")
+    global _hf_hub_progress_format
+    _hf_hub_progress_format = format
+
+
+def get_progress_format() -> str:
+    """
+    Get the current global progress reporting format.
+
+    Returns:
+        `str`: Current progress format ("tqdm", "json", or "silent").
+    """
+    return _hf_hub_progress_format
 
 
 def disable_progress_bars(name: Optional[str] = None) -> None:
@@ -214,15 +256,52 @@ def is_tqdm_disabled(log_level: int) -> Optional[bool]:
 class tqdm(old_tqdm):
     """
     Class to override `disable` argument in case progress bars are globally disabled.
+    Supports JSON output format for machine-readable progress reporting.
 
     Taken from https://github.com/tqdm/tqdm/issues/619#issuecomment-619639324.
     """
 
     def __init__(self, *args, **kwargs):
         name = kwargs.pop("name", None)  # do not pass `name` to `tqdm`
-        if are_progress_bars_disabled(name):
+
+        # Handle progress format
+        progress_format = get_progress_format()
+
+        if progress_format == "json":
+            # Redirect output to invisible stream but keep tracking active
+            kwargs["file"] = io.StringIO()
+            kwargs["disable"] = False
+        elif progress_format == "silent":
             kwargs["disable"] = True
+        elif are_progress_bars_disabled(name):
+            kwargs["disable"] = True
+
         super().__init__(*args, **kwargs)
+
+        # JSON progress tracking
+        self._json_stage = kwargs.get("desc", "")
+        self._last_json_percent = -1
+        self._progress_format = progress_format
+
+    def update(self, n: int = 1) -> bool | None:
+        """Override update to emit JSON progress when in JSON mode."""
+        result = super().update(n)
+
+        if self._progress_format == "json" and self.total:
+            current_percent = int((self.n / self.total) * 100)
+
+            # Only emit when percentage changes (reduce spam)
+            if current_percent != self._last_json_percent and current_percent % 5 == 0:
+                self._last_json_percent = current_percent
+                progress_data = {
+                    "stage": self._json_stage,
+                    "progress_pct": current_percent,
+                    "current": self.n,
+                    "total": self.total,
+                }
+                print(json.dumps(progress_data), file=sys.stderr, flush=True)
+
+        return result
 
     def __delattr__(self, attr: str) -> None:
         """Fix for https://github.com/huggingface/huggingface_hub/issues/1603"""
