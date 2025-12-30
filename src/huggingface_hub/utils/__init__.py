@@ -114,4 +114,12 @@ from ._xet import (
     parse_xet_file_data_from_response,
     refresh_xet_connection_info,
 )
-from .tqdm import are_progress_bars_disabled, disable_progress_bars, enable_progress_bars, tqdm, tqdm_stream_file
+from .tqdm import (
+    are_progress_bars_disabled,
+    disable_progress_bars,
+    enable_progress_bars,
+    get_progress_format,
+    set_progress_format,
+    tqdm,
+    tqdm_stream_file,
+)
