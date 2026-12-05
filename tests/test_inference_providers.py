@@ -5,20 +5,22 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pytest import LogCaptureFixture
 
+from huggingface_hub import constants
 from huggingface_hub.hf_api import InferenceProviderMapping
 from huggingface_hub.inference._common import RequestParameters
 from huggingface_hub.inference._providers import PROVIDERS, get_provider_helper
 from huggingface_hub.inference._providers._common import (
     AutoRouterConversationalTask,
     BaseConversationalTask,
-    BaseTextGenerationTask,
     TaskProviderHelper,
     filter_none,
     recursive_merge,
 )
-from huggingface_hub.inference._providers.black_forest_labs import BlackForestLabsTextToImageTask
-from huggingface_hub.inference._providers.clarifai import ClarifaiConversationalTask
-from huggingface_hub.inference._providers.cohere import CohereConversationalTask
+from huggingface_hub.inference._providers.deepinfra import (
+    DeepInfraAutomaticSpeechRecognitionTask,
+    DeepInfraFeatureExtractionTask,
+    DeepInfraTextToSpeechTask,
+)
 from huggingface_hub.inference._providers.fal_ai import (
     _POLLING_INTERVAL,
     FalAIAutomaticSpeechRecognitionTask,
@@ -29,43 +31,28 @@ from huggingface_hub.inference._providers.fal_ai import (
     FalAITextToSpeechTask,
     FalAITextToVideoTask,
 )
-from huggingface_hub.inference._providers.featherless_ai import (
-    FeatherlessConversationalTask,
-    FeatherlessTextGenerationTask,
-)
-from huggingface_hub.inference._providers.fireworks_ai import FireworksAIConversationalTask
-from huggingface_hub.inference._providers.groq import GroqConversationalTask
 from huggingface_hub.inference._providers.hf_inference import (
     HFInferenceBinaryInputTask,
     HFInferenceConversational,
     HFInferenceFeatureExtractionTask,
     HFInferenceTask,
 )
-from huggingface_hub.inference._providers.hyperbolic import HyperbolicTextGenerationTask, HyperbolicTextToImageTask
-from huggingface_hub.inference._providers.nebius import NebiusFeatureExtractionTask, NebiusTextToImageTask
-from huggingface_hub.inference._providers.novita import NovitaConversationalTask, NovitaTextGenerationTask
-from huggingface_hub.inference._providers.nscale import NscaleConversationalTask, NscaleTextToImageTask
 from huggingface_hub.inference._providers.openai import OpenAIConversationalTask
-from huggingface_hub.inference._providers.ovhcloud import OVHcloudConversationalTask
-from huggingface_hub.inference._providers.publicai import PublicAIConversationalTask
 from huggingface_hub.inference._providers.replicate import (
     ReplicateAutomaticSpeechRecognitionTask,
     ReplicateImageToImageTask,
     ReplicateTask,
     ReplicateTextToSpeechTask,
 )
-from huggingface_hub.inference._providers.sambanova import SambanovaConversationalTask, SambanovaFeatureExtractionTask
-from huggingface_hub.inference._providers.scaleway import ScalewayConversationalTask, ScalewayFeatureExtractionTask
-from huggingface_hub.inference._providers.together import TogetherTextToImageTask
 from huggingface_hub.inference._providers.wavespeed import (
     WavespeedAIImageToImageTask,
     WavespeedAIImageToVideoTask,
     WavespeedAITextToImageTask,
     WavespeedAITextToVideoTask,
 )
-from huggingface_hub.inference._providers.zai_org import ZaiConversationalTask
 
-from .testing_utils import assert_in_logs
+
+pytestmark = pytest.mark.inference
 
 
 class TestBasicTaskProviderHelper:
@@ -135,8 +122,9 @@ class TestBasicTaskProviderHelper:
         )
         assert helper._prepare_mapping_info("test-model").provider_id == "mapped-id"
 
-        assert_in_logs(
-            caplog, "Model test-model is in staging mode for provider provider-name. Meant for test purposes only."
+        log_text = "\n".join(record.message for record in caplog.records)
+        assert (
+            "Model test-model is in staging mode for provider provider-name. Meant for test purposes only." in log_text
         )
 
         # Test successful mapping
@@ -244,132 +232,192 @@ class TestAutoRouterConversationalTask:
         assert request.model == "test-model"
         assert request.data is None
 
+    def test_prepare_request_with_provider(self):
+        helper = AutoRouterConversationalTask("groq")
 
-class TestBlackForestLabsProvider:
-    def test_prepare_headers_bfl_key(self):
-        helper = BlackForestLabsTextToImageTask()
-        headers = helper._prepare_headers({}, "bfl_key")
-        assert "authorization" not in headers
-        assert headers["X-Key"] == "bfl_key"
-
-    def test_prepare_headers_hf_key(self):
-        """When using HF token, must use Bearer authorization."""
-        helper = BlackForestLabsTextToImageTask()
-        headers = helper._prepare_headers({}, "hf_test_token")
-        assert headers["authorization"] == "Bearer hf_test_token"
-        assert "X-Key" not in headers
-
-    def test_prepare_route(self):
-        """Test route preparation."""
-        helper = BlackForestLabsTextToImageTask()
-        assert helper._prepare_route("username/repo_name", "hf_token") == "/v1/username/repo_name"
-
-    def test_prepare_url(self):
-        helper = BlackForestLabsTextToImageTask()
-        assert (
-            helper._prepare_url("hf_test_token", "username/repo_name")
-            == "https://router.huggingface.co/black-forest-labs/v1/username/repo_name"
+        request = helper.prepare_request(
+            inputs=[{"role": "user", "content": "Hello!"}],
+            parameters={"model": "openai/gpt-oss-120b"},
+            headers={},
+            model="openai/gpt-oss-120b",
+            api_key="hf_test_token",
         )
 
-    def test_prepare_payload_as_dict(self):
-        """Test payload preparation with parameter renaming."""
-        helper = BlackForestLabsTextToImageTask()
-        payload = helper._prepare_payload_as_dict(
-            "a beautiful cat",
-            {
-                "num_inference_steps": 30,
-                "guidance_scale": 7.5,
-                "width": 512,
-                "height": 512,
-                "seed": 42,
-            },
-            "username/repo_name",
-        )
-        assert payload == {
-            "prompt": "a beautiful cat",
-            "steps": 30,  # renamed from num_inference_steps
-            "guidance": 7.5,  # renamed from guidance_scale
-            "width": 512,
-            "height": 512,
-            "seed": 42,
+        assert request.url == "https://router.huggingface.co/v1/chat/completions"
+        assert request.json == {
+            "messages": [{"role": "user", "content": "Hello!"}],
+            "model": "openai/gpt-oss-120b:groq",
         }
 
-    def test_get_response_success(self, mocker):
-        """Test successful response handling with polling."""
-        helper = BlackForestLabsTextToImageTask()
-        mock_session = mocker.patch("huggingface_hub.inference._providers.black_forest_labs.get_session")
-        mock_session.return_value.get.side_effect = [
-            mocker.Mock(
-                json=lambda: {"status": "Ready", "result": {"sample": "https://example.com/image.jpg"}},
-                raise_for_status=lambda: None,
-            ),
-            mocker.Mock(content=b"image_bytes", raise_for_status=lambda: None),
-        ]
+    def test_prepare_base_url_with_provider_key(self):
+        with pytest.raises(
+            ValueError, match="Calling 'together' directly with its own API key is no longer supported"
+        ):
+            AutoRouterConversationalTask("together")._prepare_base_url("together_key")
 
-        response = helper.get_response({"polling_url": "https://example.com/poll"})
 
-        assert response == b"image_bytes"
-        assert mock_session.return_value.get.call_count == 2
-        mock_session.return_value.get.assert_has_calls(
-            [
-                mocker.call("https://example.com/poll", headers={"Content-Type": "application/json"}),
-                mocker.call("https://example.com/image.jpg"),
-            ]
+class TestDeepInfraProvider:
+    def test_automatic_speech_recognition_url(self):
+        helper = DeepInfraAutomaticSpeechRecognitionTask()
+        url = helper._prepare_url("hf_token", "nvidia/some-asr-model")
+        assert url == "https://router.huggingface.co/deepinfra/v1/openai/audio/transcriptions"
+
+    def test_automatic_speech_recognition_payload(self):
+        helper = DeepInfraAutomaticSpeechRecognitionTask()
+        mapping = InferenceProviderMapping(
+            provider="deepinfra",
+            hf_model_id="nvidia/some-asr-model",
+            providerId="nvidia/Some-Provider-ASR-Model",
+            task="automatic-speech-recognition",
+            status="live",
         )
+        data = helper._prepare_payload_as_bytes(b"dummy_audio_data", {}, mapping, None)
 
+        assert data.mime_type.startswith("multipart/form-data; boundary=")
+        assert b'name="file"' in data
+        assert b"dummy_audio_data" in data
+        assert b'name="model"' in data
+        assert b"nvidia/Some-Provider-ASR-Model" in data
+        assert b'filename="audio.wav"' in data
 
-class TestCohereConversationalTask:
-    def test_prepare_url(self):
-        helper = CohereConversationalTask()
-        assert helper.task == "conversational"
-        url = helper._prepare_url("cohere_token", "username/repo_name")
-        assert url == "https://api.cohere.com/compatibility/v1/chat/completions"
+    def test_automatic_speech_recognition_model_not_overridable(self):
+        helper = DeepInfraAutomaticSpeechRecognitionTask()
+        mapping = InferenceProviderMapping(
+            provider="deepinfra",
+            hf_model_id="nvidia/some-asr-model",
+            providerId="nvidia/Some-Provider-ASR-Model",
+            task="automatic-speech-recognition",
+            status="live",
+        )
+        data = helper._prepare_payload_as_bytes(b"audio", {"model": "attacker/model"}, mapping, None)
+        assert b"nvidia/Some-Provider-ASR-Model" in data
+        assert b"attacker/model" not in data
 
-    def test_prepare_payload_as_dict(self):
-        helper = CohereConversationalTask()
+    def test_automatic_speech_recognition_non_string_fields(self):
+        helper = DeepInfraAutomaticSpeechRecognitionTask()
+        mapping = InferenceProviderMapping(
+            provider="deepinfra",
+            hf_model_id="nvidia/some-asr-model",
+            providerId="nvidia/Some-Provider-ASR-Model",
+            task="automatic-speech-recognition",
+            status="live",
+        )
+        data = helper._prepare_payload_as_bytes(
+            b"audio",
+            {"temperature": 0, "timestamp_granularities": ["word"]},
+            mapping,
+            {"stream": True},
+        )
+        assert b'name="stream"\r\n\r\ntrue' in data
+        assert b'["word"]' in data
+        assert b"['word']" not in data
+
+    def test_automatic_speech_recognition_response(self):
+        helper = DeepInfraAutomaticSpeechRecognitionTask()
+        assert helper.get_response({"text": "Hello world"}) == {"text": "Hello world"}
+        assert helper.get_response(
+            {"text": "Hello world", "segments": [{"text": "Hello world", "start": 0.0, "end": 1.5}]}
+        ) == {"text": "Hello world", "chunks": [{"text": "Hello world", "timestamp": [0.0, 1.5]}]}
+
+        with pytest.raises(ValueError):
+            helper.get_response({"text": 123})
+
+    def test_text_to_speech_url(self):
+        helper = DeepInfraTextToSpeechTask()
+        url = helper._prepare_url("hf_token", "hexgrad/Kokoro-82M")
+        assert url == "https://router.huggingface.co/deepinfra/v1/openai/audio/speech"
+
+    def test_text_to_speech_payload(self):
+        helper = DeepInfraTextToSpeechTask()
         payload = helper._prepare_payload_as_dict(
-            [{"role": "user", "content": "Hello!"}],
-            {},
+            "Hello, world!",
+            {"voice": "af_bella", "speed": 1.0},
             InferenceProviderMapping(
-                provider="cohere",
-                hf_model_id="CohereForAI/command-r7b-12-2024",
-                providerId="CohereForAI/command-r7b-12-2024",
-                task="conversational",
+                provider="deepinfra",
+                hf_model_id="hexgrad/Kokoro-82M",
+                providerId="hexgrad/Kokoro-82M",
+                task="text-to-speech",
                 status="live",
             ),
         )
         assert payload == {
-            "messages": [{"role": "user", "content": "Hello!"}],
-            "model": "CohereForAI/command-r7b-12-2024",
+            "input": "Hello, world!",
+            "voice": "af_bella",
+            "speed": 1.0,
+            "model": "hexgrad/Kokoro-82M",
         }
 
-
-class TestClarifaiProvider:
-    def test_prepare_url(self):
-        helper = ClarifaiConversationalTask()
-        assert (
-            helper._prepare_url("clarifai_api_key", "username/repo_name")
-            == "https://api.clarifai.com/v2/ext/openai/v1/chat/completions"
-        )
-
-    def test_prepare_payload_as_dict(self):
-        helper = ClarifaiConversationalTask()
+    def test_text_to_speech_model_not_overridable(self):
+        helper = DeepInfraTextToSpeechTask()
         payload = helper._prepare_payload_as_dict(
-            [{"role": "user", "content": "Hello!"}],
-            {},
+            "Hello, world!",
+            {"model": "attacker/model"},
             InferenceProviderMapping(
-                provider="clarifai",
-                hf_model_id="meta-llama/llama-3.1-8B-Instruct",
-                providerId="meta-llama/llama-3.1-8B-Instruct",
-                task="conversational",
+                provider="deepinfra",
+                hf_model_id="hexgrad/Kokoro-82M",
+                providerId="hexgrad/Kokoro-82M",
+                task="text-to-speech",
                 status="live",
             ),
         )
+        assert payload["model"] == "hexgrad/Kokoro-82M"
 
+    def test_text_to_speech_response(self):
+        helper = DeepInfraTextToSpeechTask()
+        assert helper.get_response(b"audio_bytes") == b"audio_bytes"
+        with pytest.raises(ValueError):
+            helper.get_response({"not": "bytes"})
+
+    def test_feature_extraction_url(self):
+        helper = DeepInfraFeatureExtractionTask()
+        url = helper._prepare_url("hf_token", "Qwen/Qwen3-Embedding-0.6B")
+        assert url == "https://router.huggingface.co/deepinfra/v1/openai/embeddings"
+
+    def test_feature_extraction_payload(self):
+        helper = DeepInfraFeatureExtractionTask()
+        payload = helper._prepare_payload_as_dict(
+            "Hello, world!",
+            {"encoding_format": "float"},
+            InferenceProviderMapping(
+                provider="deepinfra",
+                hf_model_id="Qwen/Qwen3-Embedding-0.6B",
+                providerId="Qwen/Qwen3-Embedding-0.6B",
+                task="feature-extraction",
+                status="live",
+            ),
+        )
         assert payload == {
-            "messages": [{"role": "user", "content": "Hello!"}],
-            "model": "meta-llama/llama-3.1-8B-Instruct",
+            "input": "Hello, world!",
+            "encoding_format": "float",
+            "model": "Qwen/Qwen3-Embedding-0.6B",
         }
+
+    def test_feature_extraction_model_not_overridable(self):
+        helper = DeepInfraFeatureExtractionTask()
+        payload = helper._prepare_payload_as_dict(
+            "Hello, world!",
+            {"model": "attacker/model"},
+            InferenceProviderMapping(
+                provider="deepinfra",
+                hf_model_id="Qwen/Qwen3-Embedding-0.6B",
+                providerId="Qwen/Qwen3-Embedding-0.6B",
+                task="feature-extraction",
+                status="live",
+            ),
+        )
+        assert payload["model"] == "Qwen/Qwen3-Embedding-0.6B"
+
+    def test_feature_extraction_response(self):
+        helper = DeepInfraFeatureExtractionTask()
+        response = {
+            "object": "list",
+            "data": [
+                {"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]},
+                {"object": "embedding", "index": 1, "embedding": [0.4, 0.5, 0.6]},
+            ],
+            "model": "Qwen/Qwen3-Embedding-0.6B",
+        }
+        assert helper.get_response(response) == [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
 
 
 class TestFalAIProvider:
@@ -442,8 +490,47 @@ class TestFalAIProvider:
 
     def test_text_to_video_payload(self):
         helper = FalAITextToVideoTask()
-        payload = helper._prepare_payload_as_dict("a cat walking", {"num_frames": 16}, "username/repo_name")
+        payload = helper._prepare_payload_as_dict(
+            "a cat walking",
+            {"num_frames": 16},
+            InferenceProviderMapping(
+                provider="fal-ai",
+                hf_model_id="username/repo_name",
+                providerId="username/repo_name",
+                task="text-to-video",
+                status="live",
+            ),
+        )
         assert payload == {"prompt": "a cat walking", "num_frames": 16}
+
+    def test_text_to_video_payload_with_lora(self):
+        helper = FalAITextToVideoTask()
+        payload = helper._prepare_payload_as_dict(
+            "a cat walking",
+            {},
+            InferenceProviderMapping(
+                provider="fal-ai",
+                hf_model_id="username/repo_name",
+                providerId="provider-id/text-to-video/lora",
+                task="text-to-video",
+                status="live",
+                adapter="lora",
+                adapterWeightsPath="pytorch_lora_weights.safetensors",
+            ),
+        )
+        assert payload == {
+            "prompt": "a cat walking",
+            "loras": [
+                {
+                    "path": constants.HUGGINGFACE_CO_URL_TEMPLATE.format(
+                        repo_id="username/repo_name",
+                        revision="main",
+                        filename="pytorch_lora_weights.safetensors",
+                    ),
+                    "scale": 1,
+                }
+            ],
+        }
 
     def test_text_to_video_response(self, mocker):
         helper = FalAITextToVideoTask()
@@ -502,13 +589,19 @@ class TestFalAIProvider:
             status="live",
         )
         payload = helper._prepare_payload_as_dict("https://example.com/image.png", {"prompt": "a cat"}, mapping_info)
-        assert payload == {"image_url": "https://example.com/image.png", "prompt": "a cat"}
+        assert payload == {
+            "image_url": "https://example.com/image.png",
+            "image_urls": ["https://example.com/image.png"],
+            "prompt": "a cat",
+        }
 
         payload = helper._prepare_payload_as_dict(
             b"dummy_image_data", {"prompt": "replace the cat with a dog"}, mapping_info
         )
+        expected_url = f"data:image/jpeg;base64,{base64.b64encode(b'dummy_image_data').decode()}"
         assert payload == {
-            "image_url": f"data:image/jpeg;base64,{base64.b64encode(b'dummy_image_data').decode()}",
+            "image_url": expected_url,
+            "image_urls": [expected_url],
             "prompt": "replace the cat with a dog",
         }
 
@@ -751,47 +844,6 @@ class TestFalAIProvider:
         assert response == [{"label": "mask", "mask": dummy_mask_base64}]
 
 
-class TestFeatherlessAIProvider:
-    def test_prepare_route_chat_completionurl(self):
-        helper = FeatherlessConversationalTask()
-        assert helper._prepare_url("rc_xxxx", "ownner/model_id") == "https://api.featherless.ai/v1/chat/completions"
-
-        helper = FeatherlessTextGenerationTask()
-        assert helper._prepare_url("rc_xxxx", "ownner/model_id") == "https://api.featherless.ai/v1/completions"
-
-
-class TestFireworksAIConversationalTask:
-    def test_prepare_url(self):
-        helper = FireworksAIConversationalTask()
-        url = helper._prepare_url("fireworks_token", "username/repo_name")
-        assert url == "https://api.fireworks.ai/inference/v1/chat/completions"
-
-    def test_prepare_payload_as_dict(self):
-        helper = FireworksAIConversationalTask()
-        payload = helper._prepare_payload_as_dict(
-            [{"role": "user", "content": "Hello!"}],
-            {},
-            InferenceProviderMapping(
-                provider="fireworks-ai",
-                hf_model_id="meta-llama/Llama-3.1-8B-Instruct",
-                providerId="meta-llama/Llama-3.1-8B-Instruct",
-                task="conversational",
-                status="live",
-            ),
-        )
-        assert payload == {
-            "messages": [{"role": "user", "content": "Hello!"}],
-            "model": "meta-llama/Llama-3.1-8B-Instruct",
-        }
-
-
-class TestGroqProvider:
-    def test_prepare_route(self):
-        """Test route preparation for Groq conversational task."""
-        helper = GroqConversationalTask()
-        assert helper._prepare_route("username/repo_name", "hf_token") == "/openai/v1/chat/completions"
-
-
 class TestHFInferenceProvider:
     def test_prepare_mapping_info(self, mocker):
         helper = HFInferenceTask("text-classification")
@@ -1014,7 +1066,7 @@ class TestHFInferenceProvider:
     @pytest.mark.parametrize(
         "pipeline_tag,tags,task,should_raise",
         [
-            # text-generation + no conversational tag -> only text-generation allowed
+            # text-generation -> both tasks allowed, regardless of tags
             (
                 "text-generation",
                 [],
@@ -1025,9 +1077,8 @@ class TestHFInferenceProvider:
                 "text-generation",
                 [],
                 "conversational",
-                True,
+                False,
             ),
-            # text-generation + conversational tag -> both tasks allowed
             (
                 "text-generation",
                 ["conversational"],
@@ -1040,7 +1091,7 @@ class TestHFInferenceProvider:
                 "conversational",
                 False,
             ),
-            # image-text-to-text + conversational tag -> only conversational allowed
+            # image-text-to-text -> only conversational allowed, regardless of tags
             (
                 "image-text-to-text",
                 ["conversational"],
@@ -1057,7 +1108,7 @@ class TestHFInferenceProvider:
                 "image-text-to-text",
                 [],
                 "conversational",
-                True,
+                False,
             ),
             # text2text-generation only allowed for text-generation task
             (
@@ -1140,339 +1191,10 @@ class TestHFInferenceProvider:
         assert request.headers["content-type"] == "image/jpeg"  # based on filename
 
 
-class TestHyperbolicProvider:
-    def test_prepare_route(self):
-        """Test route preparation for different tasks."""
-        helper = HyperbolicTextToImageTask()
-        assert helper._prepare_route("username/repo_name", "hf_token") == "/v1/images/generations"
-
-        helper = HyperbolicTextGenerationTask("text-generation")
-        assert helper._prepare_route("username/repo_name", "hf_token") == "/v1/chat/completions"
-
-        helper = HyperbolicTextGenerationTask("conversational")
-        assert helper._prepare_route("username/repo_name", "hf_token") == "/v1/chat/completions"
-
-    def test_prepare_payload_conversational(self):
-        """Test payload preparation for conversational task."""
-        helper = HyperbolicTextGenerationTask("conversational")
-        payload = helper._prepare_payload_as_dict(
-            [{"role": "user", "content": "Hello!"}],
-            {"temperature": 0.7},
-            InferenceProviderMapping(
-                provider="hyperbolic",
-                hf_model_id="meta-llama/Llama-3.2-3B-Instruct",
-                providerId="meta-llama/Llama-3.2-3B-Instruct",
-                task="conversational",
-                status="live",
-            ),
-        )
-        assert payload == {
-            "messages": [{"role": "user", "content": "Hello!"}],
-            "temperature": 0.7,
-            "model": "meta-llama/Llama-3.2-3B-Instruct",
-        }
-
-    def test_prepare_payload_text_to_image(self):
-        """Test payload preparation for text-to-image task."""
-        helper = HyperbolicTextToImageTask()
-        payload = helper._prepare_payload_as_dict(
-            "a beautiful cat",
-            {
-                "num_inference_steps": 30,
-                "guidance_scale": 7.5,
-                "width": 512,
-                "height": 512,
-                "seed": 42,
-            },
-            InferenceProviderMapping(
-                provider="hyperbolic",
-                hf_model_id="stabilityai/sdxl-turbo",
-                providerId="stabilityai/sdxl",
-                task="text-to-image",
-                status="live",
-            ),
-        )
-        assert payload == {
-            "prompt": "a beautiful cat",
-            "steps": 30,  # renamed from num_inference_steps
-            "cfg_scale": 7.5,  # renamed from guidance_scale
-            "width": 512,
-            "height": 512,
-            "seed": 42,
-            "model_name": "stabilityai/sdxl",
-        }
-
-    def test_text_to_image_get_response(self):
-        """Test response handling for text-to-image task."""
-        helper = HyperbolicTextToImageTask()
-        dummy_image = b"image_bytes"
-        response = helper.get_response({"images": [{"image": base64.b64encode(dummy_image).decode()}]})
-        assert response == dummy_image
-
-
-class TestNebiusProvider:
-    def test_prepare_route_text_to_image(self):
-        helper = NebiusTextToImageTask()
-        assert helper._prepare_route("username/repo_name", "hf_token") == "/v1/images/generations"
-
-    def test_prepare_payload_as_dict_text_to_image(self):
-        helper = NebiusTextToImageTask()
-        payload = helper._prepare_payload_as_dict(
-            "a beautiful cat",
-            {"num_inference_steps": 10, "width": 512, "height": 512, "guidance_scale": 7.5},
-            InferenceProviderMapping(
-                provider="black-forest-labs/flux-schnell",
-                hf_model_id="black-forest-labs/flux-schnell",
-                providerId="black-forest-labs/flux-schnell",
-                task="text-to-image",
-                status="live",
-            ),
-        )
-        assert payload == {
-            "prompt": "a beautiful cat",
-            "response_format": "b64_json",
-            "width": 512,
-            "height": 512,
-            "num_inference_steps": 10,
-            "model": "black-forest-labs/flux-schnell",
-        }
-
-    def test_text_to_image_get_response(self):
-        helper = NebiusTextToImageTask()
-        response = helper.get_response({"data": [{"b64_json": base64.b64encode(b"image_bytes").decode()}]})
-        assert response == b"image_bytes"
-
-    def test_prepare_payload_as_dict_feature_extraction(self):
-        helper = NebiusFeatureExtractionTask()
-        payload = helper._prepare_payload_as_dict(
-            "Hello world",
-            {"param-that-will-be-ignored": True},
-            InferenceProviderMapping(
-                provider="nebius",
-                hf_model_id="username/repo_name",
-                providerId="provider-id",
-                task="feature-extraction",
-                status="live",
-            ),
-        )
-        assert payload == {"input": "Hello world", "model": "provider-id"}
-
-    def test_prepare_url_feature_extraction(self):
-        helper = NebiusFeatureExtractionTask()
-        assert (
-            helper._prepare_url("hf_token", "username/repo_name")
-            == "https://router.huggingface.co/nebius/v1/embeddings"
-        )
-
-
-class TestNovitaProvider:
-    def test_prepare_url_text_generation(self):
-        helper = NovitaTextGenerationTask()
-        url = helper._prepare_url("novita_token", "username/repo_name")
-        assert url == "https://api.novita.ai/v3/openai/completions"
-
-    def test_prepare_url_conversational(self):
-        helper = NovitaConversationalTask()
-        url = helper._prepare_url("novita_token", "username/repo_name")
-        assert url == "https://api.novita.ai/v3/openai/chat/completions"
-
-
-class TestScalewayProvider:
-    def test_prepare_hf_url_conversational(self):
-        helper = ScalewayConversationalTask()
-        url = helper._prepare_url("hf_token", "username/repo_name")
-        assert url == "https://router.huggingface.co/scaleway/v1/chat/completions"
-
-    def test_prepare_url_conversational(self):
-        helper = ScalewayConversationalTask()
-        url = helper._prepare_url("scw_token", "username/repo_name")
-        assert url == "https://api.scaleway.ai/v1/chat/completions"
-
-    def test_prepare_payload_as_dict(self):
-        helper = ScalewayConversationalTask()
-        payload = helper._prepare_payload_as_dict(
-            [
-                {"role": "system", "content": "You are a helpful assistant"},
-                {"role": "user", "content": "Hello!"},
-            ],
-            {
-                "max_tokens": 512,
-                "temperature": 0.15,
-                "top_p": 1,
-                "presence_penalty": 0,
-                "stream": True,
-            },
-            InferenceProviderMapping(
-                provider="scaleway",
-                hf_model_id="meta-llama/Llama-3.1-8B-Instruct",
-                providerId="meta-llama/llama-3.1-8B-Instruct",
-                task="conversational",
-                status="live",
-            ),
-        )
-        assert payload == {
-            "max_tokens": 512,
-            "messages": [
-                {"content": "You are a helpful assistant", "role": "system"},
-                {"role": "user", "content": "Hello!"},
-            ],
-            "model": "meta-llama/llama-3.1-8B-Instruct",
-            "presence_penalty": 0,
-            "stream": True,
-            "temperature": 0.15,
-            "top_p": 1,
-        }
-
-    def test_prepare_url_feature_extraction(self):
-        helper = ScalewayFeatureExtractionTask()
-        assert (
-            helper._prepare_url("hf_token", "username/repo_name")
-            == "https://router.huggingface.co/scaleway/v1/embeddings"
-        )
-
-    def test_prepare_payload_as_dict_feature_extraction(self):
-        helper = ScalewayFeatureExtractionTask()
-        payload = helper._prepare_payload_as_dict(
-            "Example text to embed",
-            {"truncate": True},
-            InferenceProviderMapping(
-                provider="scaleway",
-                hf_model_id="username/repo_name",
-                providerId="provider-id",
-                task="feature-extraction",
-                status="live",
-            ),
-        )
-        assert payload == {"input": "Example text to embed", "model": "provider-id", "truncate": True}
-
-
-class TestPublicAIProvider:
-    def test_prepare_url(self):
-        helper = PublicAIConversationalTask()
-        assert (
-            helper._prepare_url("publicai_token", "username/repo_name")
-            == "https://api.publicai.co/v1/chat/completions"
-        )
-
-
-class TestNscaleProvider:
-    def test_prepare_route_text_to_image(self):
-        helper = NscaleTextToImageTask()
-        assert helper._prepare_route("model_name", "api_key") == "/v1/images/generations"
-
-    def test_prepare_route_chat_completion(self):
-        helper = NscaleConversationalTask()
-        assert helper._prepare_route("model_name", "api_key") == "/v1/chat/completions"
-
-    def test_prepare_payload_with_size_conversion(self):
-        helper = NscaleTextToImageTask()
-        payload = helper._prepare_payload_as_dict(
-            "a beautiful landscape",
-            {
-                "width": 512,
-                "height": 512,
-            },
-            InferenceProviderMapping(
-                provider="nscale",
-                hf_model_id="stabilityai/stable-diffusion-xl-base-1.0",
-                providerId="stabilityai/stable-diffusion-xl-base-1.0",
-                task="text-to-image",
-                status="live",
-            ),
-        )
-        assert payload == {
-            "prompt": "a beautiful landscape",
-            "size": "512x512",
-            "response_format": "b64_json",
-            "model": "stabilityai/stable-diffusion-xl-base-1.0",
-        }
-
-    def test_prepare_payload_as_dict(self):
-        helper = NscaleTextToImageTask()
-        payload = helper._prepare_payload_as_dict(
-            "a beautiful landscape",
-            {
-                "width": 1024,
-                "height": 768,
-                "cfg_scale": 7.5,
-                "num_inference_steps": 50,
-            },
-            InferenceProviderMapping(
-                provider="nscale",
-                hf_model_id="stabilityai/stable-diffusion-xl-base-1.0",
-                providerId="stabilityai/stable-diffusion-xl-base-1.0",
-                task="text-to-image",
-                status="live",
-            ),
-        )
-        assert "width" not in payload
-        assert "height" not in payload
-        assert "num_inference_steps" not in payload
-        assert "cfg_scale" not in payload
-        assert payload["size"] == "1024x768"
-        assert payload["model"] == "stabilityai/stable-diffusion-xl-base-1.0"
-
-    def test_text_to_image_get_response(self):
-        helper = NscaleTextToImageTask()
-        response = helper.get_response({"data": [{"b64_json": base64.b64encode(b"image_bytes").decode()}]})
-        assert response == b"image_bytes"
-
-
 class TestOpenAIProvider:
     def test_prepare_url(self):
         helper = OpenAIConversationalTask()
         assert helper._prepare_url("sk-XXXXXX", "gpt-4o-mini") == "https://api.openai.com/v1/chat/completions"
-
-
-class TestOVHcloudAIEndpointsProvider:
-    def test_prepare_hf_url_conversational(self):
-        helper = OVHcloudConversationalTask()
-        url = helper._prepare_url("hf_token", "username/repo_name")
-        assert url == "https://router.huggingface.co/ovhcloud/v1/chat/completions"
-
-    def test_prepare_url_conversational(self):
-        helper = OVHcloudConversationalTask()
-        url = helper._prepare_url("ovhcloud_token", "username/repo_name")
-        assert url == "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
-
-    def test_prepare_payload_as_dict(self):
-        helper = OVHcloudConversationalTask()
-        payload = helper._prepare_payload_as_dict(
-            [
-                {"role": "system", "content": "You are a helpful assistant"},
-                {"role": "user", "content": "Hello!"},
-            ],
-            {
-                "max_tokens": 512,
-                "temperature": 0.15,
-                "top_p": 1,
-                "presence_penalty": 0,
-                "stream": True,
-            },
-            InferenceProviderMapping(
-                provider="ovhcloud",
-                hf_model_id="meta-llama/Llama-3.1-8B-Instruct",
-                providerId="Llama-3.1-8B-Instruct",
-                task="conversational",
-                status="live",
-            ),
-        )
-        assert payload == {
-            "max_tokens": 512,
-            "messages": [
-                {"content": "You are a helpful assistant", "role": "system"},
-                {"role": "user", "content": "Hello!"},
-            ],
-            "model": "Llama-3.1-8B-Instruct",
-            "presence_penalty": 0,
-            "stream": True,
-            "temperature": 0.15,
-            "top_p": 1,
-        }
-
-    def test_prepare_route_conversational(self):
-        helper = OVHcloudConversationalTask()
-        assert helper._prepare_route("username/repo_name", "hf_token") == "/v1/chat/completions"
 
 
 class TestReplicateProvider:
@@ -1644,7 +1366,13 @@ class TestReplicateProvider:
             ),
         )
         assert payload == {
-            "input": {"input_image": image_uri, "num_inference_steps": 20},
+            "input": {
+                "image": image_uri,
+                "images": [image_uri],
+                "input_image": image_uri,
+                "input_images": [image_uri],
+                "num_inference_steps": 20,
+            },
         }
 
         payload = helper._prepare_payload_as_dict(
@@ -1659,74 +1387,15 @@ class TestReplicateProvider:
             ),
         )
         assert payload == {
-            "input": {"input_image": image_uri, "num_inference_steps": 20},
+            "input": {
+                "image": image_uri,
+                "images": [image_uri],
+                "input_image": image_uri,
+                "input_images": [image_uri],
+                "num_inference_steps": 20,
+            },
             "version": "123456",
         }
-
-
-class TestSambanovaProvider:
-    def test_prepare_url_conversational(self):
-        helper = SambanovaConversationalTask()
-        assert (
-            helper._prepare_url("sambanova_token", "username/repo_name")
-            == "https://api.sambanova.ai/v1/chat/completions"
-        )
-
-    def test_prepare_payload_as_dict_feature_extraction(self):
-        helper = SambanovaFeatureExtractionTask()
-        payload = helper._prepare_payload_as_dict(
-            "Hello world",
-            {"truncate": True},
-            InferenceProviderMapping(
-                provider="sambanova",
-                hf_model_id="username/repo_name",
-                providerId="provider-id",
-                task="feature-extraction",
-                status="live",
-            ),
-        )
-        assert payload == {"input": "Hello world", "model": "provider-id", "truncate": True}
-
-    def test_prepare_url_feature_extraction(self):
-        helper = SambanovaFeatureExtractionTask()
-        assert (
-            helper._prepare_url("hf_token", "username/repo_name")
-            == "https://router.huggingface.co/sambanova/v1/embeddings"
-        )
-
-
-class TestTogetherProvider:
-    def test_prepare_route_text_to_image(self):
-        helper = TogetherTextToImageTask()
-        assert helper._prepare_route("username/repo_name", "hf_token") == "/v1/images/generations"
-
-    def test_prepare_payload_as_dict_text_to_image(self):
-        helper = TogetherTextToImageTask()
-        payload = helper._prepare_payload_as_dict(
-            "a beautiful cat",
-            {"num_inference_steps": 10, "guidance_scale": 1, "width": 512, "height": 512},
-            InferenceProviderMapping(
-                provider="together",
-                hf_model_id="black-forest-labs/FLUX.1-schnell",
-                providerId="black-forest-labs/FLUX.1-schnell",
-                task="text-to-image",
-                status="live",
-            ),
-        )
-        assert payload == {
-            "prompt": "a beautiful cat",
-            "response_format": "base64",
-            "width": 512,
-            "height": 512,
-            "steps": 10,  # renamed field
-            "guidance": 1,  # renamed field
-            "model": "black-forest-labs/FLUX.1-schnell",
-        }
-
-    def test_text_to_image_get_response(self):
-        helper = TogetherTextToImageTask()
-        response = helper.get_response({"data": [{"b64_json": base64.b64encode(b"image_bytes").decode()}]})
-        assert response == b"image_bytes"
 
 
 class TestWavespeedAIProvider:
@@ -1889,28 +1558,6 @@ class TestWavespeedAIProvider:
         assert i2v_url == "https://api.wavespeed.ai/api/v3/wavespeed-ai/wan-2.1/i2v-480p"
 
 
-class TestZaiProvider:
-    def test_prepare_route(self):
-        helper = ZaiConversationalTask()
-        route = helper._prepare_route("test-model", "zai_token")
-        assert route == "/api/paas/v4/chat/completions"
-
-    def test_prepare_headers(self):
-        helper = ZaiConversationalTask()
-        headers = helper._prepare_headers({}, "test_key")
-        assert headers["Accept-Language"] == "en-US,en"
-
-    def test_prepare_url(self):
-        helper = ZaiConversationalTask()
-        assert helper.task == "conversational"
-        url = helper._prepare_url("zai_token", "test-model")
-        assert url == "https://api.z.ai/api/paas/v4/chat/completions"
-
-        # Test with HF token (should route through HF proxy)
-        url = helper._prepare_url("hf_token", "test-model")
-        assert url.startswith("https://router.huggingface.co/zai-org")
-
-
 class TestBaseConversationalTask:
     def test_prepare_route(self):
         helper = BaseConversationalTask(provider="test-provider", base_url="https://api.test.com")
@@ -2034,37 +1681,6 @@ class TestBaseConversationalTask:
         assert "top_p" not in payload
 
 
-class TestBaseTextGenerationTask:
-    def test_prepare_route(self):
-        helper = BaseTextGenerationTask(provider="test-provider", base_url="https://api.test.com")
-        assert helper._prepare_route("dummy-model", "hf_token") == "/v1/completions"
-        assert helper.task == "text-generation"
-
-    def test_prepare_payload(self):
-        helper = BaseTextGenerationTask(provider="test-provider", base_url="https://api.test.com")
-        prompt = "Once upon a time"
-        parameters = {"temperature": 0.7, "max_tokens": 100}
-
-        payload = helper._prepare_payload_as_dict(
-            inputs=prompt,
-            parameters=parameters,
-            provider_mapping_info=InferenceProviderMapping(
-                provider="test-provider",
-                hf_model_id="test-model",
-                providerId="test-provider-id",
-                task="text-generation",
-                status="live",
-            ),
-        )
-
-        assert payload == {
-            "prompt": prompt,
-            "temperature": 0.7,
-            "max_tokens": 100,
-            "model": "test-provider-id",
-        }
-
-
 @pytest.mark.parametrize(
     "dict1, dict2, expected",
     [
@@ -2171,6 +1787,35 @@ def test_get_provider_helper_auto_non_conversational(mocker):
     PROVIDERS.pop("provider-b", None)
 
 
+def test_get_provider_helper_auto_skips_unsupported_providers(mocker):
+    """'auto' skips the providers listed by the Hub that this client doesn't support for the task."""
+    mock_provider_b_helper = mocker.Mock(spec=TaskProviderHelper)
+    mocker.patch.dict(
+        PROVIDERS,
+        {
+            "provider-a": {"other-task": mocker.Mock(spec=TaskProviderHelper)},
+            "provider-b": {"test-task": mock_provider_b_helper},
+        },
+    )
+    mocker.patch(
+        "huggingface_hub.inference._providers._fetch_inference_provider_mapping",
+        return_value=[
+            mocker.Mock(provider="together"),
+            mocker.Mock(provider="provider-a"),
+            mocker.Mock(provider="provider-b"),
+        ],
+    )
+
+    assert get_provider_helper(provider="auto", task="test-task", model="test-model") is mock_provider_b_helper
+
+    mocker.patch(
+        "huggingface_hub.inference._providers._fetch_inference_provider_mapping",
+        return_value=[mocker.Mock(provider="together")],
+    )
+    with pytest.raises(ValueError, match="No Inference Provider available for model test-model"):
+        get_provider_helper(provider="auto", task="test-task", model="test-model")
+
+
 def test_get_provider_helper_auto_conversational():
     """Test the 'auto' provider selection logic for conversational task.
 
@@ -2179,3 +1824,22 @@ def test_get_provider_helper_auto_conversational():
     helper = get_provider_helper(provider="auto", task="conversational", model="test-model")
 
     assert isinstance(helper, AutoRouterConversationalTask)
+
+
+@pytest.mark.parametrize("provider", ["groq", "together", "fal-ai", "deepinfra"])
+def test_get_provider_helper_conversational_with_provider(provider):
+    helper = get_provider_helper(provider=provider, task="conversational", model="test-model")
+
+    assert isinstance(helper, AutoRouterConversationalTask)
+    assert helper.provider == provider
+
+
+def test_get_provider_helper_conversational_hf_inference():
+    helper = get_provider_helper(provider="hf-inference", task="conversational", model="test-model")
+
+    assert isinstance(helper, HFInferenceConversational)
+
+
+def test_get_provider_helper_retired_provider_non_conversational():
+    with pytest.raises(ValueError, match="Provider 'together' not supported"):
+        get_provider_helper(provider="together", task="text-to-image", model="test-model")

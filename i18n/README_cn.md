@@ -26,6 +26,7 @@
         <a href="https://github.com/huggingface/huggingface_hub/blob/main/i18n/README_de.md">Deutsch</a> |
         <a href="https://github.com/huggingface/huggingface_hub/blob/main/i18n/README_hi.md">हिंदी</a> |
         <a href="https://github.com/huggingface/huggingface_hub/blob/main/i18n/README_ko.md">한국어</a> |
+        <a href="https://github.com/huggingface/huggingface_hub/blob/main/i18n/README_kn.md">ಕನ್ನಡ</a> |
         <b>中文（简体）</b>
     <p>
 </h4>
@@ -68,7 +69,7 @@ pip install huggingface_hub
 pip install huggingface_hub[inference]
 ```
 
-要了解更多安装和可选依赖项，请查看[安装指南](https://huggingface.co/docs/huggingface_hub/cn/安装)
+要了解更多安装和可选依赖项，请查看[安装指南](https://huggingface.co/docs/huggingface_hub/en/installation)
 
 ## 快速入门指南
 

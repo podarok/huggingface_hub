@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Any, Optional, Union, overload
+from typing import Any, overload
 
 from huggingface_hub import constants
 from huggingface_hub.hf_api import InferenceProviderMapping
@@ -22,23 +22,11 @@ HARDCODED_MODEL_INFERENCE_MAPPING: dict[str, dict[str, InferenceProviderMapping]
     #                                    provider_id="Qwen2.5-Coder-32B-Instruct",
     #                                    task="conversational",
     #                                    status="live")
-    "cerebras": {},
-    "cohere": {},
-    "clarifai": {},
+    "deepinfra": {},
     "fal-ai": {},
-    "fireworks-ai": {},
-    "groq": {},
     "hf-inference": {},
-    "hyperbolic": {},
-    "nebius": {},
-    "nscale": {},
-    "ovhcloud": {},
     "replicate": {},
-    "sambanova": {},
-    "scaleway": {},
-    "together": {},
     "wavespeed": {},
-    "zai-org": {},
 }
 
 
@@ -48,7 +36,7 @@ def filter_none(obj: dict[str, Any]) -> dict[str, Any]: ...
 def filter_none(obj: list[Any]) -> list[Any]: ...
 
 
-def filter_none(obj: Union[dict[str, Any], list[Any]]) -> Union[dict[str, Any], list[Any]]:
+def filter_none(obj: dict[str, Any] | list[Any]) -> dict[str, Any] | list[Any]:
     if isinstance(obj, dict):
         cleaned: dict[str, Any] = {}
         for k, v in obj.items():
@@ -79,9 +67,9 @@ class TaskProviderHelper:
         inputs: Any,
         parameters: dict[str, Any],
         headers: dict,
-        model: Optional[str],
-        api_key: Optional[str],
-        extra_payload: Optional[dict[str, Any]] = None,
+        model: str | None,
+        api_key: str | None,
+        extra_payload: dict[str, Any] | None = None,
     ) -> RequestParameters:
         """
         Prepare the request to be sent to the provider.
@@ -128,8 +116,8 @@ class TaskProviderHelper:
 
     def get_response(
         self,
-        response: Union[bytes, dict],
-        request_params: Optional[RequestParameters] = None,
+        response: bytes | dict,
+        request_params: RequestParameters | None = None,
     ) -> Any:
         """
         Return the response in the expected format.
@@ -137,7 +125,7 @@ class TaskProviderHelper:
         Override this method in subclasses for customized response handling."""
         return response
 
-    def _prepare_api_key(self, api_key: Optional[str]) -> str:
+    def _prepare_api_key(self, api_key: str | None) -> str:
         """Return the API key to use for the request.
 
         Usually not overwritten in subclasses."""
@@ -149,7 +137,7 @@ class TaskProviderHelper:
             )
         return api_key
 
-    def _prepare_mapping_info(self, model: Optional[str]) -> InferenceProviderMapping:
+    def _prepare_mapping_info(self, model: str | None) -> InferenceProviderMapping:
         """Return the mapped model ID to use for the request.
 
         Usually not overwritten in subclasses."""
@@ -187,7 +175,7 @@ class TaskProviderHelper:
         return provider_mapping
 
     def _normalize_headers(
-        self, headers: dict[str, Any], payload: Optional[dict[str, Any]], data: Optional[MimeBytes]
+        self, headers: dict[str, Any], payload: dict[str, Any] | None, data: MimeBytes | None
     ) -> dict[str, Any]:
         """Normalize the headers to use for the request.
 
@@ -237,7 +225,7 @@ class TaskProviderHelper:
 
     def _prepare_payload_as_dict(
         self, inputs: Any, parameters: dict, provider_mapping_info: InferenceProviderMapping
-    ) -> Optional[dict]:
+    ) -> dict | None:
         """Return the payload to use for the request, as a dict.
 
         Override this method in subclasses for customized payloads.
@@ -250,8 +238,8 @@ class TaskProviderHelper:
         inputs: Any,
         parameters: dict,
         provider_mapping_info: InferenceProviderMapping,
-        extra_payload: Optional[dict],
-    ) -> Optional[MimeBytes]:
+        extra_payload: dict | None,
+    ) -> MimeBytes | None:
         """Return the body to use for the request, as bytes.
 
         Override this method in subclasses for customized body data.
@@ -274,11 +262,22 @@ class BaseConversationalTask(TaskProviderHelper):
 
     def _prepare_payload_as_dict(
         self,
-        inputs: list[Union[dict, ChatCompletionInputMessage]],
+        inputs: list[dict | ChatCompletionInputMessage],
         parameters: dict,
         provider_mapping_info: InferenceProviderMapping,
-    ) -> Optional[dict]:
-        return filter_none({"messages": inputs, **parameters, "model": provider_mapping_info.provider_id})
+    ) -> dict | None:
+        # `model` is serialized first so that a router/proxy can resolve the target provider from a
+        # small prefix of the request body instead of buffering the whole payload — `messages` can
+        # hold megabytes of base64-encoded images.
+        # `parameters` also carries a caller-supplied "model" (see `InferenceClient.chat_completion`),
+        # which must not take precedence over the provider-mapped id: drop it from the spread.
+        return filter_none(
+            {
+                "model": provider_mapping_info.provider_id,
+                "messages": inputs,
+                **{key: value for key, value in parameters.items() if key != "model"},
+            }
+        )
 
 
 class AutoRouterConversationalTask(BaseConversationalTask):
@@ -287,10 +286,11 @@ class AutoRouterConversationalTask(BaseConversationalTask):
 
     We let the Hugging Face router select the best provider for the model, based on availability and user preferences.
     This is a special case since the selection is done server-side (avoid 1 API call to fetch provider mapping).
+    Any other provider is pinned by sending the model as `model:provider`.
     """
 
-    def __init__(self):
-        super().__init__(provider="auto", base_url="https://router.huggingface.co")
+    def __init__(self, provider: str = "auto"):
+        super().__init__(provider=provider, base_url="https://router.huggingface.co")
 
     def _prepare_base_url(self, api_key: str) -> str:
         """Return the base URL to use for the request.
@@ -298,11 +298,15 @@ class AutoRouterConversationalTask(BaseConversationalTask):
         Usually not overwritten in subclasses."""
         # Route to the proxy if the api_key is a HF TOKEN
         if not api_key.startswith("hf_"):
-            raise ValueError("Cannot select auto-router when using non-Hugging Face API key.")
+            if self.provider == "auto":
+                raise ValueError("Cannot select auto-router when using non-Hugging Face API key.")
+            raise ValueError(
+                f"Calling '{self.provider}' directly with its own API key is no longer supported. Use a Hugging Face token instead."
+            )
         else:
             return self.base_url  # No `/auto` suffix in the URL
 
-    def _prepare_mapping_info(self, model: Optional[str]) -> InferenceProviderMapping:
+    def _prepare_mapping_info(self, model: str | None) -> InferenceProviderMapping:
         """
         In auto-router, we don't need to fetch provider mapping info.
         We just return a dummy mapping info with provider_id set to the HF model ID.
@@ -311,30 +315,12 @@ class AutoRouterConversationalTask(BaseConversationalTask):
             raise ValueError("Please provide an HF model ID.")
 
         return InferenceProviderMapping(
-            provider="auto",
+            provider=self.provider,
             hf_model_id=model,
-            providerId=model,
+            providerId=model if self.provider == "auto" else f"{model}:{self.provider}",
             status="live",
             task="conversational",
         )
-
-
-class BaseTextGenerationTask(TaskProviderHelper):
-    """
-    Base class for text-generation (completion) tasks.
-    The schema follows the OpenAI API format defined here: https://platform.openai.com/docs/api-reference/completions
-    """
-
-    def __init__(self, provider: str, base_url: str):
-        super().__init__(provider=provider, base_url=base_url, task="text-generation")
-
-    def _prepare_route(self, mapped_model: str, api_key: str) -> str:
-        return "/v1/completions"
-
-    def _prepare_payload_as_dict(
-        self, inputs: Any, parameters: dict, provider_mapping_info: InferenceProviderMapping
-    ) -> Optional[dict]:
-        return filter_none({"prompt": inputs, **parameters, "model": provider_mapping_info.provider_id})
 
 
 @lru_cache(maxsize=None)

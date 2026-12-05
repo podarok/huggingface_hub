@@ -20,6 +20,15 @@ pip install --upgrade huggingface_hub
 
 For more details, check out the [installation](installation) guide.
 
+> [!TIP]
+> The `huggingface_hub` also ships with a [`hf` CLI](./guides/cli) that lets you interact with the Hub directly from the terminal.
+> If you're using AI agents (Claude Code, Codex, Cursor, ...), install the Skill to let your agent use the CLI:
+> ```bash
+> # works with Claude Code, Codex, Cursor, OpenCode, Pi and any agent that loads skills from `.agents/skills`
+> hf skills add
+> ```
+> Check out the [Hugging Face CLI for AI Agents](https://huggingface.co/docs/hub/agents-cli) guide for more details.
+
 ## Download files
 
 Repositories on the Hub are git version controlled, and users can download a single file
@@ -57,23 +66,20 @@ For more details and options, see the API reference for [`hf_hub_download`].
 
 In a lot of cases, you must be authenticated with a Hugging Face account to interact with
 the Hub: download private repos, upload files, create PRs,...
-[Create an account](https://huggingface.co/join) if you don't already have one, and then sign in
-to get your [User Access Token](https://huggingface.co/docs/hub/security-tokens) from
-your [Settings page](https://huggingface.co/settings/tokens). The User Access Token is
-used to authenticate your identity to the Hub.
-
-> [!TIP]
-> Tokens can have `read` or `write` permissions. Make sure to have a `write` access token if you want to create or edit a repository. Otherwise, it's best to generate a `read` token to reduce risk in case your token is inadvertently leaked.
+[Create an account](https://huggingface.co/join) if you don't already have one.
 
 ### Login command
 
-The easiest way to authenticate is to save the token on your machine. You can do that from the terminal using the [`login`] command:
+The easiest way to authenticate is with the [`login`] command:
 
 ```bash
 hf auth login
 ```
 
-The command will tell you if you are already logged in and prompt you for your token. The token is then validated and saved in your `HF_HOME` directory (defaults to `~/.cache/huggingface/token`). Any script or library interacting with the Hub will use this token when sending requests.
+You will be prompted to log in with your browser: open the printed URL, enter the short code, approve the request, and an access token is retrieved and saved in your `HF_HOME` directory (defaults to `~/.cache/huggingface/token`). The token expires after a while but is refreshed automatically as long as you keep using it. Any script or library interacting with the Hub will use this token when sending requests. Alternatively, you can paste a [User Access Token](https://huggingface.co/docs/hub/security-tokens) generated from your [Settings page](https://huggingface.co/settings/tokens).
+
+> [!TIP]
+> User Access Tokens can have `read` or `write` permissions. Make sure to have a `write` access token if you want to create or edit a repository. Otherwise, it's best to generate a `read` token to reduce risk in case your token is inadvertently leaked.
 
 Alternatively, you can programmatically log in using [`login`] in a notebook or a script:
 
@@ -82,23 +88,26 @@ Alternatively, you can programmatically log in using [`login`] in a notebook or 
 >>> login()
 ```
 
-You can only be logged in to one account at a time. Logging in to a new account will automatically log you out of the previous one. To determine your currently active account, simply run the `hf auth whoami` command.
+The CLI uses one active token at a time. Logging in with another token makes it active while keeping previously saved tokens available to switch back to. Run `hf auth whoami` to see which account the CLI is using.
 
 > [!WARNING]
-> Once logged in, all requests to the Hub - even methods that don't necessarily require authentication - will use your access token by default. If you want to disable the implicit use of your token, you should set `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` as an environment variable (see [reference](../package_reference/environment_variables#hfhubdisableimplicittoken)).
+> Once logged in, all requests to the Hub - even methods that don't necessarily require authentication - will use your access token by default. If you want to disable the implicit use of your token, you should set `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` as an environment variable (see [reference](./package_reference/environment_variables#hfhubdisableimplicittoken)).
 
 ### Manage multiple tokens locally
 
-You can save multiple tokens on your machine by simply logging in with the [`login`] command with each token. If you need to switch between these tokens locally, you can use the [`auth switch`] command:
+To add another token when you are already logged in, run `hf auth login` again: the new token becomes the active one and the previous ones stay saved. Run `hf auth list` to see your saved token names, then use [`auth switch`] to select one:
 
 ```bash
 hf auth switch
 ```
 
-This command will prompt you to select a token by its name from a list of saved tokens. Once selected, the chosen token becomes the _active_ token, and it will be used for all interactions with the Hub.
+The command prompts you to choose a token. To select one directly, pass `--token-name` with a name from `hf auth list`:
 
+```bash
+hf auth switch --token-name my-token
+```
 
-You can list all available access tokens on your machine with `hf auth list`.
+This changes the active token saved on your machine. If `HF_TOKEN` is set, its value still takes precedence.
 
 ### Environment variable
 

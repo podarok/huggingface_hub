@@ -7,7 +7,7 @@ for more information on Pull Requests, Discussions, and the community tab.
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Optional, TypedDict, Union
+from typing import Literal, TypedDict
 
 from . import constants
 from .utils import parse_datetime
@@ -67,7 +67,7 @@ class Discussion:
     endpoint: str
 
     @property
-    def git_reference(self) -> Optional[str]:
+    def git_reference(self) -> str | None:
         """
         If this is a Pull Request , returns the git reference to which changes can be pushed.
         Returns `None` otherwise.
@@ -114,7 +114,7 @@ class DiscussionWithDetails(Discussion):
             Whether or not this is a Pull Request.
         created_at (`datetime`):
             The `datetime` of creation of the Discussion / Pull Request.
-        events (`list` of [`DiscussionEvent`])
+        events (`list` of [`DiscussionEvent`]):
             The list of [`DiscussionEvents`] in this Discussion or Pull Request.
         conflicting_files (`Union[list[str], bool, None]`, *optional*):
             A list of conflicting files if this is a Pull Request.
@@ -128,6 +128,8 @@ class DiscussionWithDetails(Discussion):
             the merge commit, `None` otherwise.
         diff (`str`, *optional*):
             The git diff if this is a Pull Request , `None` otherwise.
+        diff_url (`str`, *optional*):
+            URL to fetch the git diff if this is a Pull Request, `None` otherwise.
         endpoint (`str`):
             Endpoint of the Hub. Default is https://huggingface.co.
         git_reference (`str`, *optional*):
@@ -137,10 +139,11 @@ class DiscussionWithDetails(Discussion):
     """
 
     events: list["DiscussionEvent"]
-    conflicting_files: Union[list[str], bool, None]
-    target_branch: Optional[str]
-    merge_commit_oid: Optional[str]
-    diff: Optional[str]
+    conflicting_files: list[str] | bool | None
+    target_branch: str | None
+    merge_commit_oid: str | None
+    diff: str | None
+    diff_url: str | None = None
 
 
 class DiscussionEventArgs(TypedDict):
@@ -226,7 +229,7 @@ class DiscussionComment(DiscussionEvent):
 
     @property
     def last_edited_by(self) -> str:
-        """The last edit time, as a `datetime` object."""
+        """The username of the user who last edited the comment."""
         return self._event["data"]["latest"].get("author", {}).get("name", "deleted")
 
     @property

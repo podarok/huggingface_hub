@@ -149,6 +149,86 @@ MOCK_UPDATE = {
 }
 
 
+# Trimmed response of `GET /v2/compute/{namespace}`: one compute per instance type and size, with its geo regions.
+MOCK_COMPUTES = {
+    "computes": [
+        {
+            "accelerator": "gpu",
+            "architecture": "Nvidia L4",
+            "instanceType": "nvidia-l4",
+            "instanceSize": "x1",
+            "numAccelerators": 1,
+            "numCpus": 7,
+            "memoryGb": 30.0,
+            "gpuMemoryGb": 24,
+            "pricePerHour": 0.8,
+            "deprecated": False,
+            "reserved": False,
+            "geoRegions": [
+                {"geoRegionName": "us", "computeStatus": "available"},
+                {"geoRegionName": "eu", "computeStatus": "low_availability"},
+            ],
+            "quota": {"maxAccelerators": 16, "usedAccelerators": 1},
+        },
+        {
+            "accelerator": "cpu",
+            "architecture": "Intel Sapphire Rapids",
+            "instanceType": "intel-spr",
+            "instanceSize": "x1",
+            "numAccelerators": 1,
+            "numCpus": 1,
+            "memoryGb": 2.0,
+            "gpuMemoryGb": None,
+            "pricePerHour": 0.033,
+            "deprecated": False,
+            "reserved": False,
+            "geoRegions": [{"geoRegionName": "us", "computeStatus": "available"}],
+            "quota": {"maxAccelerators": 60, "usedAccelerators": 0},
+        },
+        {
+            "accelerator": "gpu",
+            "architecture": "Nvidia A100",
+            "instanceType": "nvidia-a100",
+            "instanceSize": "x8",
+            "numAccelerators": 8,
+            "numCpus": 96,
+            "memoryGb": 680.0,
+            "gpuMemoryGb": 640,
+            "pricePerHour": 28.8,
+            "deprecated": True,
+            "reserved": True,
+            "geoRegions": [{"geoRegionName": "us", "computeStatus": "not_available"}],
+            "quota": {"maxAccelerators": 2, "usedAccelerators": 0},
+        },
+    ],
+    "geoRegions": [{"name": "us", "label": "North America"}, {"name": "eu", "label": "Europe"}],
+}
+
+
+@patch("huggingface_hub.hf_api.get_session")
+def test_list_hardware(mock_get_session: Mock):
+    mock_get_session.return_value.get.return_value = Mock(status_code=200, json=lambda: MOCK_COMPUTES)
+
+    hardware = HfApi().list_inference_endpoints_hardware(namespace="foo")
+
+    assert mock_get_session.return_value.get.call_args[0][0].endswith("/compute/foo")
+    assert [hw.id for hw in hardware] == ["nvidia-l4-x1", "intel-spr-x1", "nvidia-a100-x8"]
+
+    gpu, cpu, deprecated = hardware
+    assert (gpu.accelerator, gpu.instance_type, gpu.instance_size) == ("gpu", "nvidia-l4", "x1")
+    assert (gpu.gpu_memory_gb, gpu.price_per_hour) == (24, 0.8)
+    assert (gpu.used_accelerators, gpu.max_accelerators) == (1, 16)
+    assert gpu.regions == {"us": "available", "eu": "low_availability"}
+
+    # The host's vCPUs and RAM are dropped on accelerator instances, and accelerator memory on CPU ones.
+    assert (gpu.num_cpus, gpu.memory_gb) == (None, None)
+    assert (cpu.num_cpus, cpu.memory_gb, cpu.gpu_memory_gb) == (1, 2.0, None)
+
+    # Hardware that cannot be deployed on right now is returned as well.
+    assert (deprecated.deprecated, deprecated.reserved) == (True, True)
+    assert deprecated.regions == {"us": "not_available"}
+
+
 def test_from_raw_initialization():
     """Test InferenceEndpoint is correctly initialized from raw dict."""
     endpoint = InferenceEndpoint.from_raw(MOCK_INITIALIZING, namespace="foo")
@@ -213,6 +293,14 @@ def test_get_client_ready():
     async_client = endpoint.async_client
     assert isinstance(async_client, AsyncInferenceClient)
     assert async_client.token == "my-token"
+
+
+@patch("huggingface_hub.utils._headers.get_token", return_value="my-token")
+def test_get_client_ready_with_token_true(_mock_get_token: Mock):
+    endpoint = InferenceEndpoint.from_raw(MOCK_RUNNING, namespace="foo", token=True)
+
+    assert endpoint.client.token == "my-token"
+    assert endpoint.async_client.token == "my-token"
 
 
 @patch("huggingface_hub.hf_api.HfApi.get_inference_endpoint")
@@ -327,3 +415,39 @@ def test_resume(mock: Mock):
     mock.return_value = InferenceEndpoint.from_raw(MOCK_INITIALIZING, namespace="foo")
     endpoint.resume()
     mock.assert_called_once_with(namespace="foo", name="my-endpoint-name", token=None, running_ok=True)
+
+
+@patch("huggingface_hub.hf_api.get_session")
+@patch(
+    "huggingface_hub.hf_api.HfApi.whoami",
+    return_value={"type": "user", "name": "alice", "orgs": [{"name": "acme"}]},
+)
+def test_list_inference_endpoints_all_namespaces_uses_client(_mock_whoami: Mock, mock_get_session: Mock):
+    """Test every request made for `namespace="*"` is authenticated with the token of the `HfApi` instance."""
+    mock_get_session.return_value.get.return_value = Mock(status_code=200, json=lambda: {"items": [MOCK_RUNNING]})
+    api = HfApi(token="hf_my_token")
+
+    endpoints = api.list_inference_endpoints(namespace="*")
+
+    calls = mock_get_session.return_value.get.call_args_list
+    assert [call.args[0].rsplit("/", 1)[-1] for call in calls] == ["alice", "acme"]
+    assert all(call.kwargs["headers"]["authorization"] == "Bearer hf_my_token" for call in calls)
+    assert len(endpoints) == 2
+    assert all(endpoint._api is api and endpoint._token == "hf_my_token" for endpoint in endpoints)
+
+
+@pytest.mark.parametrize(
+    "method", ["get_inference_endpoint", "pause_inference_endpoint", "scale_to_zero_inference_endpoint"]
+)
+@patch("huggingface_hub.hf_api.get_session")
+def test_returned_endpoint_keeps_client(mock_get_session: Mock, method: str):
+    """Test an `InferenceEndpoint` returned by `HfApi` keeps the client and token it was created from."""
+    response = Mock(status_code=200, json=lambda: MOCK_RUNNING)
+    mock_get_session.return_value.get.return_value = response
+    mock_get_session.return_value.post.return_value = response
+    api = HfApi(token="hf_my_token")
+
+    endpoint = getattr(api, method)("my-endpoint-name", namespace="foo")
+
+    assert endpoint._api is api
+    assert endpoint._token == "hf_my_token"

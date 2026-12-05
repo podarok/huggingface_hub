@@ -1,5 +1,7 @@
 #!/bin/sh
 # Hugging Face CLI Installer for Linux/MacOS
+# Usage: curl -LsSf https://hf.co/cli/install.sh | bash -s
+# Usage: curl -LsSf https://hf.co/cli/install.sh | bash -s --with-transformers
 # Usage: curl -LsSf https://hf.co/cli/install.sh | bash -s -- [OPTIONS]
 
 
@@ -40,9 +42,10 @@ LOG_LEVEL=1
 FORCE_REINSTALL="false"
 BIN_DIR="${HF_CLI_BIN_DIR:-$HOME/.local/bin}"
 UPDATED_RC_FILE=""
-REQUESTED_VERSION="${HF_CLI_VERSION:-}"
 SKIP_PATH_UPDATE="false"
 UPDATED_FISH_PATH="false"
+WITH_TRANSFORMERS="false"
+EXCLUDE_SKILL="false"
 
 # Logging functions
 log_debug() {
@@ -91,15 +94,16 @@ usage() {
 Usage: curl -LsSf https://hf.co/cli/install.sh | bash -s -- [OPTIONS]
 
 Options:
-  --force           Recreate the Hugging Face CLI virtual environment if it exists
-  --no-modify-path  Skip adding the hf wrapper directory to PATH
-  -v, --verbose     Enable verbose output (includes full pip logs)
-  --help, -h        Show this message and exit
+  --force             Recreate the Hugging Face CLI virtual environment if it exists
+  --no-modify-path    Skip adding the hf wrapper directory to PATH
+  --with-transformers Also install the transformers CLI
+  --exclude-skill     Skip installing the `hf-cli` skill for AI agents
+  -v, --verbose       Enable verbose output (includes full pip logs)
+  --help, -h          Show this message and exit
 
 Environment variables:
   HF_HOME           Installation base directory; installer uses $HF_HOME/cli when set
   HF_CLI_BIN_DIR    Directory for the hf wrapper (default: ~/.local/bin)
-  HF_CLI_VERSION    Install a specific huggingface_hub version (default: latest)
 EOF
 }
 
@@ -133,6 +137,12 @@ while [ $# -gt 0 ]; do
             ;;
         --no-modify-path)
             SKIP_PATH_UPDATE="true"
+            ;;
+        --with-transformers)
+            WITH_TRANSFORMERS="true"
+            ;;
+        --exclude-skill)
+            EXCLUDE_SKILL="true"
             ;;
         -v|--verbose)
             LOG_LEVEL=2
@@ -183,7 +193,7 @@ detect_os() {
 python_version_supported() {
     "$1" <<'PY' >/dev/null 2>&1
 import sys
-sys.exit(0 if sys.version_info >= (3, 9) else 1)
+sys.exit(0 if sys.version_info >= (3, 10) else 1)
 PY
 }
 
@@ -200,16 +210,29 @@ ensure_python() {
                 chosen="$candidate"
                 break
             else
-                log_warning "$candidate detected ($version_output) but Python 3.9+ is required."
+                log_warning "$candidate ($(command -v "$candidate")) is $version_output but Python 3.10+ is required."
             fi
         fi
     done
 
     if [ -z "$chosen" ]; then
-        log_error "Python 3.9+ is required but was not found."
+        log_error "Python 3.10+ is required but was not found."
         case "$(detect_os)" in
             macos)
-                log_info "On macOS: brew install python (or download Python 3.9+ from python.org)"
+                # A suitable Python is often already installed but shadowed by an older one earlier in PATH.
+                local shadowed="" location
+                for location in /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+                    if [ -x "$location" ] && python_version_supported "$location"; then
+                        shadowed="$location"
+                        break
+                    fi
+                done
+                if [ -n "$shadowed" ]; then
+                    log_info "Found $shadowed ($("$shadowed" --version 2>&1)), but an older Python earlier in your PATH shadows it."
+                    log_info "Put $(dirname "$shadowed") earlier in your PATH and re-run the installer."
+                else
+                    log_info "On macOS: brew install python (or download Python 3.10+ from python.org)"
+                fi
                 ;;
             linux)
                 if command_exists apt-get || command_exists apt; then
@@ -219,11 +242,11 @@ ensure_python() {
                 elif command_exists yum; then
                     log_info "On CentOS/RHEL: sudo yum install python3 python3-pip"
                 else
-                    log_info "Install Python 3.9+ with your distro's package manager."
+                    log_info "Install Python 3.10+ with your distro's package manager."
                 fi
                 ;;
             *)
-                log_info "Install Python 3.9+ from https://www.python.org/downloads/"
+                log_info "Install Python 3.10+ from https://www.python.org/downloads/"
                 ;;
         esac
         exit 1
@@ -277,15 +300,9 @@ create_venv() {
     run_command "Failed to upgrade pip" "$VENV_DIR/bin/python" -m pip install --upgrade pip
 }
 
-# Install huggingface_hub with CLI extras
-install_hf_hub() {
-    local package_spec="huggingface_hub"
-    if [ -n "$REQUESTED_VERSION" ]; then
-        package_spec="huggingface_hub==$REQUESTED_VERSION"
-        log_info "Installing The Hugging Face CLI (version $REQUESTED_VERSION)..."
-    else
-        log_info "Installing The Hugging Face CLI (latest)..."
-    fi
+# Install a Python package in the venv
+install_package() {
+    local package_spec="$1"
 
     local extra_pip_args="${HF_CLI_PIP_ARGS:-${HF_PIP_ARGS:-}}"
     local verbose="${HF_CLI_VERBOSE_PIP:-}"
@@ -323,6 +340,29 @@ install_hf_hub() {
     fi
 }
 
+# Install huggingface_hub with CLI extras
+install_hf_hub() {
+    log_info "Installing/upgrading Hugging Face CLI (latest)..."
+
+    install_package "huggingface_hub"
+}
+
+# Check if transformers is installed in the venv (using importlib.metadata for speed)
+transformers_installed() {
+    "$VENV_DIR/bin/python" -c "import importlib.metadata; importlib.metadata.version('transformers')" >/dev/null 2>&1
+}
+
+# Install transformers CLI
+install_transformers() {
+    # Install if --with-transformers was passed OR if transformers is already in the venv
+    if [ "$WITH_TRANSFORMERS" != "true" ] && ! transformers_installed; then
+        return
+    fi
+
+    log_info "Installing/upgrading transformers CLI (latest)..."
+    install_package "transformers"
+}
+
 # Expose the hf CLI by linking or copying the console script from the virtualenv
 expose_cli_command() {
     log_info "Linking hf CLI into $BIN_DIR..."
@@ -354,6 +394,22 @@ expose_cli_command() {
         log_info "hf available at $BIN_DIR/hf"
     fi
     log_info "Run without touching PATH: env PATH=\"$BIN_DIR:\$PATH\" hf --help"
+}
+
+# Install the `hf-cli` skill globally (opt-out with --exclude-skill)
+install_skill() {
+    if [ "$EXCLUDE_SKILL" = "true" ]; then
+        log_info "Skipping the hf-cli skill (--exclude-skill)"
+        return
+    fi
+
+    log_info "Installing the hf-cli skill for AI agents..."
+    if ! "$BIN_DIR/hf" skills add hf-cli --global --force; then
+        log_warning "Failed to install the hf-cli skill. Install it later with: hf skills add -g"
+        return
+    fi
+    log_info "The hf-cli skill was installed automatically so AI agents know how to use the hf CLI."
+    log_info "Pass --exclude-skill to skip it."
 }
 
 # Update PATH if needed
@@ -489,14 +545,16 @@ main() {
     log_info "Force reinstall: $FORCE_REINSTALL"
     log_info "Install dir: $HF_CLI_DIR"
     log_info "Bin dir: $BIN_DIR"
-    log_info "Requested version: ${REQUESTED_VERSION:-latest}"
     log_info "Skip PATH update: $SKIP_PATH_UPDATE"
+    log_info "Exclude skill: $EXCLUDE_SKILL"
 
     ensure_python
     create_directories
     create_venv
     install_hf_hub
+    install_transformers
     expose_cli_command
+    install_skill
     update_path
     verify_installation
 
@@ -511,7 +569,6 @@ main() {
     log_success "hf CLI ready!"
     log_info "Binary: $BIN_DIR/hf"
     log_info "Virtualenv: $HF_CLI_DIR"
-    log_info "CLI version: ${REQUESTED_VERSION:-latest}"
     log_info "Try it now: env PATH=\"$BIN_DIR:\$PATH\" hf --help"
     log_info "Examples:"
     log_info "  hf auth login"

@@ -1,8 +1,9 @@
 import json
 import os
+import sys
 from pathlib import Path
 from pickle import DEFAULT_PROTOCOL, PicklingError
-from typing import Any, Optional, Union
+from typing import Any
 
 from packaging import version
 
@@ -87,21 +88,16 @@ def _check_fastai_fastcore_pyproject_versions(
             The minimum fastcore version supported.
 
     > [!TIP]
-    > Raises the following errors:
+    > Raises the following error:
     >
-    >     - [`ImportError`](https://docs.python.org/3/library/exceptions.html#ImportError)
-    >       if the `toml` module is not installed.
     >     - [`ImportError`](https://docs.python.org/3/library/exceptions.html#ImportError)
     >       if the `pyproject.toml` indicates a lower than minimum supported version of fastai or fastcore.
     """
 
-    try:
-        import toml
-    except ModuleNotFoundError:
-        raise ImportError(
-            "`push_to_hub_fastai` and `from_pretrained_fastai` require the toml module."
-            " Install it with `pip install toml`."
-        )
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib  # type: ignore[import-not-found,no-redef,unused-ignore]
 
     # Checks that a `pyproject.toml`, with `build-system` and `requires` sections, exists in the repository. If so, get a list of required packages.
     if not os.path.isfile(f"{storage_folder}/pyproject.toml"):
@@ -112,7 +108,8 @@ def _check_fastai_fastcore_pyproject_versions(
             " load."
         )
         return
-    pyproject_toml = toml.load(f"{storage_folder}/pyproject.toml")
+    with open(f"{storage_folder}/pyproject.toml", "rb") as f:
+        pyproject_toml = tomllib.load(f)
 
     if "build-system" not in pyproject_toml.keys():
         logger.warning(
@@ -235,8 +232,8 @@ def _create_model_pyproject(repo_dir: Path):
 
 def _save_pretrained_fastai(
     learner,
-    save_directory: Union[str, Path],
-    config: Optional[dict[str, Any]] = None,
+    save_directory: str | Path,
+    config: dict[str, Any] | None = None,
 ):
     """
     Saves a fastai learner to `save_directory` in pickle format using the default pickle protocol for the version of python used.
@@ -289,7 +286,7 @@ def _save_pretrained_fastai(
 @validate_hf_hub_args
 def from_pretrained_fastai(
     repo_id: str,
-    revision: Optional[str] = None,
+    revision: str | None = None,
 ):
     """
     Load pretrained fastai model from the Hub or from a local directory.
@@ -337,15 +334,15 @@ def push_to_hub_fastai(
     *,
     repo_id: str,
     commit_message: str = "Push FastAI model using huggingface_hub.",
-    private: Optional[bool] = None,
-    token: Optional[str] = None,
-    config: Optional[dict] = None,
-    branch: Optional[str] = None,
-    create_pr: Optional[bool] = None,
-    allow_patterns: Optional[Union[list[str], str]] = None,
-    ignore_patterns: Optional[Union[list[str], str]] = None,
-    delete_patterns: Optional[Union[list[str], str]] = None,
-    api_endpoint: Optional[str] = None,
+    private: bool | None = None,
+    token: str | None = None,
+    config: dict | None = None,
+    branch: str | None = None,
+    create_pr: bool | None = None,
+    allow_patterns: list[str] | str | None = None,
+    ignore_patterns: list[str] | str | None = None,
+    delete_patterns: list[str] | str | None = None,
+    api_endpoint: str | None = None,
 ):
     """
     Upload learner checkpoint files to the Hub.

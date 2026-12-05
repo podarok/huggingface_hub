@@ -18,8 +18,15 @@ Enables verbose output, including detailed pip logs.
 .PARAMETER NoModifyPath
 Skips PATH modifications; `hf` must be invoked via its full path unless you add it manually.
 
+.PARAMETER WithTransformers
+Also install the transformers CLI.
+
+.PARAMETER ExcludeSkill
+Skip installing the `hf-cli` skill for AI agents.
+
 .EXAMPLE
 powershell -c "irm https://hf.co/cli/install.ps1 | iex"
+powershell -c "& ([scriptblock]::Create((irm https://hf.co/cli/install.ps1))) -WithTransformers"
 #>
 
 <#
@@ -27,13 +34,14 @@ powershell -c "irm https://hf.co/cli/install.ps1 | iex"
 Environment variables:
   HF_HOME           Installation base directory; installer uses $env:HF_HOME\cli when set
   HF_CLI_BIN_DIR    Directory for the hf wrapper (default: $env:USERPROFILE\.local\bin)
-  HF_CLI_VERSION    Install a specific huggingface_hub version (default: latest)
 #>
 
 param(
     [switch]$Force = $false,
     [switch]$Verbose,
-    [switch]$NoModifyPath
+    [switch]$NoModifyPath,
+    [switch]$WithTransformers = $false,
+    [switch]$ExcludeSkill = $false
 )
 
 $script:LogLevel = if ($Verbose) { 2 } else { 1 }
@@ -136,14 +144,14 @@ function Test-PythonVersion {
         $version = & $PythonCmd --version 2>&1
         if ($version -match "Python 3\.(\d+)\.") {
             $minorVersion = [int]$matches[1]
-            return $minorVersion -ge 9 # Python 3.9+
+            return $minorVersion -ge 10 # Python 3.10+
         }
         return $false
     } catch { return $false }
 }
 
 function Find-Python {
-    Write-Log "Looking for Python 3.9+ installation..."
+    Write-Log "Looking for Python 3.10+ installation..."
 
     # Try common Python commands
     $pythonCommands = @("python", "python3", "py")
@@ -164,7 +172,7 @@ function Find-Python {
             $version = py -3 --version 2>&1
             if ($version -match "Python 3\.(\d+)\.") {
                 $minorVersion = [int]$matches[1]
-                if ($minorVersion -ge 9) {
+                if ($minorVersion -ge 10) {
                     Write-Log "Found compatible Python: $version using Python Launcher"
                     return "py -3"
                 }
@@ -172,10 +180,10 @@ function Find-Python {
         } catch { }
     }
 
-    Write-Log "Python 3.9+ is required but not found." "ERROR"
+    Write-Log "Python 3.10+ is required but not found." "ERROR"
     Write-Log "Please install Python from https://python.org or Microsoft Store" "ERROR"
     Write-Log "Make sure to check 'Add Python to PATH' during installation" "ERROR"
-    throw "Python 3.9+ not found"
+    throw "Python 3.10+ not found"
 }
 
 function New-Directories {
@@ -234,19 +242,13 @@ function New-VirtualEnvironment {
     if (-not $?) { throw "Failed to upgrade pip" }
 }
 
-function Install-HuggingFaceHub {
-    $packageSpec = 'huggingface_hub'
-    $requestedVersion = $env:HF_CLI_VERSION
-    if ($requestedVersion) {
-        $packageSpec = "huggingface_hub==$requestedVersion"
-        Write-Log "Installing The Hugging Face CLI (version $requestedVersion)..."
-    } else {
-        Write-Log "Installing The Hugging Face CLI (latest)..."
-    }
+function Install-Package {
+    param([string]$PackageSpec)
+
     if (-not $script:VenvPython) { $script:VenvPython = Join-Path $SCRIPTS_DIR "python.exe" }
 
     $extraArgsRaw = if ($env:HF_CLI_PIP_ARGS) { $env:HF_CLI_PIP_ARGS } else { $env:HF_PIP_ARGS }
-    
+
     if ($extraArgsRaw) {
         Write-Log "Passing extra arguments: $extraArgsRaw"
     }
@@ -259,36 +261,63 @@ function Install-HuggingFaceHub {
     if (Test-Command "uv") {
         Write-Log "Using uv for faster installation"
         $uvArgs = @('pip', 'install', '--python', $script:VenvPython, '--upgrade')
-        
+
         if ($env:HF_CLI_VERBOSE_PIP -ne '1') {
             $uvArgs += '--quiet'
         }
-        
-        $uvArgs += $packageSpec
+
+        $uvArgs += $PackageSpec
 
         if ($extraArgsRaw) {
             $uvArgs += $extraArgsRaw -split '\s+'
         }
 
         & uv @uvArgs
-        if (-not $?) { throw "Failed to install huggingface_hub with uv" }
+        if (-not $?) { throw "Failed to install $PackageSpec with uv" }
     }
     else {
         $pipArgs = @('-m', 'pip', 'install', '--upgrade')
-        
+
         if ($env:HF_CLI_VERBOSE_PIP -ne '1') {
             $pipArgs += @('--quiet', '--progress-bar', 'off', '--disable-pip-version-check')
         }
-        
-        $pipArgs += $packageSpec
-        
+
+        $pipArgs += $PackageSpec
+
         if ($extraArgsRaw) {
             $pipArgs += $extraArgsRaw -split '\s+'
         }
 
         & $script:VenvPython @pipArgs
-        if (-not $?) { throw "Failed to install huggingface_hub" }
+        if (-not $?) { throw "Failed to install $PackageSpec" }
     }
+}
+
+function Install-HuggingFaceHub {
+    Write-Log "Installing/upgrading Hugging Face CLI (latest)..."
+
+    Install-Package -PackageSpec 'huggingface_hub'
+}
+
+function Test-TransformersInstalled {
+    # Use importlib.metadata for speed (avoids loading the full transformers module)
+    if (-not $script:VenvPython) { $script:VenvPython = Join-Path $SCRIPTS_DIR "python.exe" }
+    try {
+        & $script:VenvPython -c "import importlib.metadata; importlib.metadata.version('transformers')" 2>&1 | Out-Null
+        return $?
+    } catch {
+        return $false
+    }
+}
+
+function Install-Transformers {
+    # Install if -WithTransformers was passed OR if transformers is already in the venv
+    if (-not $WithTransformers -and -not (Test-TransformersInstalled)) {
+        return
+    }
+
+    Write-Log "Installing/upgrading transformers CLI (latest)..."
+    Install-Package -PackageSpec 'transformers'
 }
 
 function Publish-HfCommand {
@@ -309,6 +338,24 @@ function Publish-HfCommand {
 
     Write-Log "hf CLI available at $hfExeTarget"
     Write-Log ('Run without updating PATH: & "{0}" --help' -f $hfExeTarget)
+}
+
+function Install-Skill {
+    # Opt-out with -ExcludeSkill
+    if ($ExcludeSkill) {
+        Write-Log "Skipping the hf-cli skill (-ExcludeSkill)"
+        return
+    }
+
+    Write-Log "Installing the hf-cli skill for AI agents..."
+    $hfExecutable = Join-Path $BIN_DIR "hf.exe"
+    & $hfExecutable skills add hf-cli --global --force
+    if (-not $?) {
+        Write-Log "Failed to install the hf-cli skill. Install it later with: hf skills add -g" "WARNING"
+        return
+    }
+    Write-Log "The hf-cli skill was installed automatically so AI agents know how to use the hf CLI."
+    Write-Log "Pass -ExcludeSkill to skip it."
 }
 
 function Update-Path {
@@ -351,7 +398,7 @@ function Test-Installation {
     if (Test-Path $hfExecutable) {
         try {
             # Test the CLI
-            $output = & $hfExecutable version 2>&1
+            $output = & $hfExecutable version --format quiet 2>&1
             if ($?) {
                 Write-Log "CLI location: $hfExecutable"
                 Write-Log "Installation directory: $HF_CLI_DIR"
@@ -414,7 +461,9 @@ function Main {
         New-Directories
         New-VirtualEnvironment -PythonCmd $pythonCmd
         Install-HuggingFaceHub
+        Install-Transformers
         Publish-HfCommand
+        Install-Skill
         if ($NoModifyPath) {
             Write-Log 'Skipping PATH modification (--no-modify-path).'
         } else {
@@ -425,11 +474,9 @@ function Main {
             $hfExecutable = Join-Path $BIN_DIR "hf.exe"
             Show-Usage
             Show-UninstallInfo
-            $requestedVersion = if ($env:HF_CLI_VERSION) { $env:HF_CLI_VERSION } else { 'latest' }
             Write-Log "hf CLI ready!" "SUCCESS"
             Write-Log "Binary: $hfExecutable"
             Write-Log "Virtualenv: $HF_CLI_DIR"
-            Write-Log "CLI version: $requestedVersion"
         } else {
             throw "Installation verification failed"
         }
